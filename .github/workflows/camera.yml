@@ -1,0 +1,250 @@
+name: Watermark Studio
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: '8.7'
+      - name: Buat project
+        run: |
+          mkdir -p app/src/main/java/com/sdex/kamera
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+              namespace 'com.sdex.kamera'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.sdex.kamera'
+                  minSdk 29
+                  targetSdk 34
+                  versionCode 4
+                  versionName '4.0'
+              }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <application android:label="Watermark Studio" android:largeHeap="true"
+                android:theme="@android:style/Theme.Material.Light.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true"
+                  android:screenOrientation="portrait">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/com/sdex/kamera/MainActivity.java <<'EOF'
+          package com.sdex.kamera;
+          import android.app.Activity;
+          import android.content.*;
+          import android.graphics.*;
+          import android.media.ExifInterface;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.provider.MediaStore;
+          import android.widget.*;
+          import java.io.*;
+
+          public class MainActivity extends Activity {
+              LinearLayout root;
+              ImageView preview;
+              EditText nama, badge, info, tanggal;
+              CheckBox ornamen;
+              Bitmap foto, logo;
+
+              protected void onCreate(Bundle s) {
+                  super.onCreate(s);
+                  root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setPadding(32, 80, 32, 80);
+                  tombol("PILIH FOTO", () -> pilih(1));
+                  tombol("PILIH LOGO", () -> pilih(2));
+                  preview = new ImageView(this);
+                  preview.setAdjustViewBounds(true);
+                  root.addView(preview);
+                  nama = kolom("Nama HP", "vivo X300 Pro");
+                  badge = kolom("Teks branding (jika tanpa logo)", "");
+                  info = kolom("Info kamera", "");
+                  tanggal = kolom("Tanggal, jam", "");
+                  ornamen = new CheckBox(this);
+                  ornamen.setText("Ornamen tengah");
+                  ornamen.setChecked(true);
+                  root.addView(ornamen);
+                  tombol("PERBARUI PREVIEW", this::tampil);
+                  tombol("SIMPAN", () -> simpan(false));
+                  tombol("BAGIKAN", () -> simpan(true));
+                  ScrollView sv = new ScrollView(this);
+                  sv.addView(root);
+                  setContentView(sv);
+              }
+
+              void pilih(int kode) {
+                  startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                          .setType("image/*").addCategory(Intent.CATEGORY_OPENABLE), kode);
+              }
+
+              void tombol(String t, Runnable r) {
+                  Button b = new Button(this);
+                  b.setText(t);
+                  b.setOnClickListener(v -> r.run());
+                  root.addView(b);
+              }
+
+              EditText kolom(String hint, String isi) {
+                  EditText e = new EditText(this);
+                  e.setHint(hint);
+                  e.setText(isi);
+                  root.addView(e);
+                  return e;
+              }
+
+              void pesan(String t) { Toast.makeText(this, t, Toast.LENGTH_LONG).show(); }
+
+              Bitmap buka(Uri u, int batas) throws IOException {
+                  return ImageDecoder.decodeBitmap(ImageDecoder.createSource(getContentResolver(), u), (dec, i, src) -> {
+                      dec.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+                      int max = Math.max(i.getSize().getWidth(), i.getSize().getHeight());
+                      if (max > batas) dec.setTargetSampleSize((max + batas - 1) / batas);
+                  });
+              }
+
+              protected void onActivityResult(int q, int res, Intent d) {
+                  if (res != RESULT_OK || d == null) return;
+                  try {
+                      Uri u = d.getData();
+                      if (q == 2) {
+                          logo = buka(u, 800);
+                          if (foto != null) tampil();
+                          return;
+                      }
+                      ExifInterface x;
+                      try (InputStream in = getContentResolver().openInputStream(u)) { x = new ExifInterface(in); }
+                      foto = buka(u, 4200);
+                      String t = "";
+                      String f = x.getAttribute("FocalLengthIn35mmFilm");
+                      String a = x.getAttribute("FNumber");
+                      double e = x.getAttributeDouble("ExposureTime", 0);
+                      String iso = x.getAttribute("ISOSpeedRatings");
+                      if (f != null) t += f + "mm  ";
+                      if (a != null) t += "f/" + a + "  ";
+                      if (e > 0) t += (e < 1 ? "1/" + Math.round(1 / e) : "" + e) + "s  ";
+                      if (iso != null) t += "ISO" + iso;
+                      info.setText(t.trim());
+                      String w = x.getAttribute("DateTime");
+                      tanggal.setText(w != null && w.length() >= 16
+                              ? w.substring(8, 10) + "/" + w.substring(5, 7) + "/" + w.substring(0, 4) + ", " + w.substring(11, 16) : "");
+                      tampil();
+                  } catch (Throwable e) { pesan("Gagal buka: " + e); }
+              }
+
+              void tampil() {
+                  if (foto == null) { pesan("Pilih foto dulu"); return; }
+                  Bitmap b = render();
+                  float k = Math.min(1f, 1600f / Math.max(b.getWidth(), b.getHeight()));
+                  preview.setImageBitmap(Bitmap.createScaledBitmap(b, (int) (b.getWidth() * k), (int) (b.getHeight() * k), true));
+              }
+
+              void ukur(Paint p, String contoh, float lebar) {
+                  p.setTextSize(100);
+                  p.setTextSize(100 * lebar / p.measureText(contoh));
+              }
+
+              Bitmap render() {
+                  int W = foto.getWidth(), H = foto.getHeight();
+                  float B = Math.min(W, H), k = B / 1000f;
+                  int bar = (int) (.133f * B);
+                  Bitmap out = Bitmap.createBitmap(W, H + bar, Bitmap.Config.ARGB_8888);
+                  Canvas c = new Canvas(out);
+                  c.drawColor(Color.WHITE);
+                  c.drawBitmap(foto, 0, 0, null);
+                  Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+                  if (ornamen.isChecked()) {
+                      p.setColor(Color.WHITE);
+                      p.setStyle(Paint.Style.STROKE);
+                      p.setStrokeWidth(5 * k);
+                      c.drawRoundRect(W * .485f, H * .50f, W * .59f, H * .62f, 25 * k, 25 * k, p);
+                      Path path = new Path();
+                      path.moveTo(W * .59f, H * .57f);
+                      path.cubicTo(W * .63f, H * .63f, W * .62f, H * .68f, W * .58f, H * .73f);
+                      c.drawPath(path, p);
+                      p.setStyle(Paint.Style.FILL);
+                      p.setTextAlign(Paint.Align.CENTER);
+                      p.setTypeface(Typeface.DEFAULT_BOLD);
+                      p.setTextSize(30 * k);
+                      p.setShadowLayer(6 * k, 0, 0, Color.BLACK);
+                      c.drawText("what I take", W * .54f, H * .77f, p);
+                      c.drawText("What I see(1x)", W * .50f, H * .92f, p);
+                      p.clearShadowLayer();
+                  }
+                  float mid = H + bar / 2f, pad = .039f * B;
+
+                  p.setTextAlign(Paint.Align.LEFT);
+                  p.setColor(Color.BLACK);
+                  p.setTypeface(Typeface.create(Typeface.SANS_SERIF, 700, false));
+                  ukur(p, "vivo X300 Pro", .333f * B);
+                  String n = nama.getText().toString();
+                  c.drawText(n, pad, mid + p.getTextSize() * .36f, p);
+
+                  float g = pad + p.measureText(n) + .02f * B;
+                  p.setColor(Color.GRAY);
+                  c.drawRect(g, mid - .023f * B, g + .002f * B, mid + .023f * B, p);
+                  float x = g + .03f * B;
+                  p.setColor(Color.BLACK);
+                  if (logo != null) {
+                      float skala = Math.min(.058f * B / logo.getHeight(), .13f * B / logo.getWidth());
+                      float lw = logo.getWidth() * skala, lh = logo.getHeight() * skala;
+                      c.drawBitmap(logo, null, new RectF(x, mid - lh / 2, x + lw, mid + lh / 2), p);
+                  } else {
+                      p.setTextSize(.036f * B);
+                      c.drawText(badge.getText().toString(), x, mid + .013f * B, p);
+                  }
+
+                  p.setTextAlign(Paint.Align.RIGHT);
+                  p.setTypeface(Typeface.SANS_SERIF);
+                  ukur(p, "24mm  f/1.57  1/112s  ISO71", .327f * B);
+                  c.drawText(info.getText().toString(), W - pad, mid - .006f * B, p);
+                  p.setColor(Color.DKGRAY);
+                  ukur(p, "03/07/2025, 19:42", .17f * B);
+                  c.drawText(tanggal.getText().toString(), W - pad, mid + .033f * B, p);
+                  return out;
+              }
+
+              void simpan(boolean bagikan) {
+                  if (foto == null) { pesan("Pilih foto dulu"); return; }
+                  try {
+                      ContentValues v = new ContentValues();
+                      v.put("_display_name", "WM_" + System.currentTimeMillis() + ".jpg");
+                      v.put("mime_type", "image/jpeg");
+                      Uri u = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
+                      try (OutputStream os = getContentResolver().openOutputStream(u)) {
+                          render().compress(Bitmap.CompressFormat.JPEG, 95, os);
+                      }
+                      if (bagikan) startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND)
+                              .setType("image/jpeg").putExtra(Intent.EXTRA_STREAM, u)
+                              .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Bagikan"));
+                      else pesan("Tersimpan di Galeri");
+                  } catch (Throwable e) { pesan("Gagal simpan: " + e); }
+              }
+          }
+          EOF
+      - run: gradle assembleDebug
+      - uses: actions/upload-artifact@v6
+        with:
+          name: camera-apk
+          path: app/build/outputs/apk/debug/*.apk
