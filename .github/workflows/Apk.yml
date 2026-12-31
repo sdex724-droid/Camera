@@ -1,0 +1,169 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: '8.7'
+      - name: Buat project
+        run: |
+          mkdir -p app/src/main/java/com/sdex/kamera app/src/main/res/drawable-nodpi
+          if [ -f logo.png ]; then cp logo.png app/src/main/res/drawable-nodpi/; fi
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+              namespace 'com.sdex.kamera'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.sdex.kamera'
+                  minSdk 29
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <application android:label="Kamera" android:largeHeap="true"
+                android:theme="@android:style/Theme.Material.Light.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/com/sdex/kamera/MainActivity.java <<'EOF'
+          package com.sdex.kamera;
+          import android.app.Activity;
+          import android.content.*;
+          import android.graphics.*;
+          import android.media.ExifInterface;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.provider.MediaStore;
+          import android.widget.*;
+          import java.io.*;
+          import java.text.SimpleDateFormat;
+          import java.util.*;
+
+          public class MainActivity extends Activity {
+              static final String NAMA = "vivo X300 Pro";
+              Uri uri;
+
+              protected void onCreate(Bundle s) {
+                  super.onCreate(s);
+                  if (s != null) uri = s.getParcelable("uri");
+                  Button b = new Button(this);
+                  b.setText("AMBIL FOTO");
+                  b.setOnClickListener(v -> {
+                      ContentValues cv = new ContentValues();
+                      cv.put(MediaStore.Images.Media.DISPLAY_NAME, "IMG_" + System.currentTimeMillis() + ".jpg");
+                      cv.put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg");
+                      uri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv);
+                      startActivityForResult(new Intent(MediaStore.ACTION_IMAGE_CAPTURE)
+                              .putExtra(MediaStore.EXTRA_OUTPUT, uri), 1);
+                  });
+                  setContentView(b);
+              }
+
+              protected void onSaveInstanceState(Bundle s) {
+                  super.onSaveInstanceState(s);
+                  s.putParcelable("uri", uri);
+              }
+
+              protected void onActivityResult(int req, int res, Intent data) {
+                  if (uri == null) return;
+                  if (res != RESULT_OK) { getContentResolver().delete(uri, null, null); return; }
+                  Uri u = uri;
+                  new Thread(() -> {
+                      String pesan = "Tersimpan di Galeri";
+                      try { watermark(u); } catch (Throwable e) { pesan = "Gagal: " + e; }
+                      String p = pesan;
+                      runOnUiThread(() -> Toast.makeText(this, p, Toast.LENGTH_LONG).show());
+                  }).start();
+              }
+
+              void watermark(Uri u) throws Exception {
+                  ExifInterface ex;
+                  try (InputStream in = getContentResolver().openInputStream(u)) { ex = new ExifInterface(in); }
+                  BitmapFactory.Options o = new BitmapFactory.Options();
+                  o.inJustDecodeBounds = true;
+                  decode(u, o);
+                  o.inSampleSize = 1;
+                  while (Math.max(o.outWidth, o.outHeight) / o.inSampleSize > 4200) o.inSampleSize *= 2;
+                  o.inJustDecodeBounds = false;
+                  Bitmap foto = decode(u, o);
+                  int r = ex.getAttributeInt("Orientation", 1);
+                  Matrix m = new Matrix();
+                  m.postRotate(r == 6 ? 90 : r == 3 ? 180 : r == 8 ? 270 : 0);
+                  foto = Bitmap.createBitmap(foto, 0, 0, foto.getWidth(), foto.getHeight(), m, true);
+
+                  float k = Math.min(foto.getWidth(), foto.getHeight()) / 1000f;
+                  int bar = (int) (140 * k);
+                  Bitmap out = Bitmap.createBitmap(foto.getWidth(), foto.getHeight() + bar, Bitmap.Config.ARGB_8888);
+                  Canvas c = new Canvas(out);
+                  c.drawColor(Color.WHITE);
+                  c.drawBitmap(foto, 0, 0, null);
+                  float mid = foto.getHeight() + bar / 2f, pad = 40 * k;
+                  Paint p = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+                  p.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+                  p.setTextSize(36 * k);
+                  c.drawText(NAMA, pad, mid + 13 * k, p);
+                  int id = getResources().getIdentifier("logo", "drawable", getPackageName());
+                  if (id != 0) {
+                      Bitmap logo = BitmapFactory.decodeResource(getResources(), id);
+                      float x = pad + p.measureText(NAMA) + 24 * k;
+                      float w = 56 * k * logo.getWidth() / logo.getHeight();
+                      c.drawBitmap(logo, null, new RectF(x, mid - 28 * k, x + w, mid + 28 * k), p);
+                  }
+                  String info = "";
+                  String f = ex.getAttribute("FocalLengthIn35mmFilm");
+                  String a = ex.getAttribute("FNumber");
+                  double t = ex.getAttributeDouble("ExposureTime", 0);
+                  String iso = ex.getAttribute("ISOSpeedRatings");
+                  if (f != null) info += f + "mm  ";
+                  if (a != null) info += "f/" + a + "  ";
+                  if (t > 0) info += (t < 1 ? "1/" + Math.round(1 / t) : "" + t) + "s  ";
+                  if (iso != null) info += "ISO" + iso;
+                  p.setTextAlign(Paint.Align.RIGHT);
+                  p.setTextSize(26 * k);
+                  c.drawText(info.trim(), out.getWidth() - pad, mid - 6 * k, p);
+                  p.setColor(Color.GRAY);
+                  p.setTextSize(22 * k);
+                  c.drawText(new SimpleDateFormat("dd/MM/yyyy, HH:mm", Locale.US).format(new Date()),
+                          out.getWidth() - pad, mid + 30 * k, p);
+                  try (OutputStream os = getContentResolver().openOutputStream(u, "wt")) {
+                      out.compress(Bitmap.CompressFormat.JPEG, 95, os);
+                  }
+              }
+
+              Bitmap decode(Uri u, BitmapFactory.Options o) throws IOException {
+                  try (InputStream in = getContentResolver().openInputStream(u)) {
+                      return BitmapFactory.decodeStream(in, null, o);
+                  }
+              }
+          }
+          EOF
+      - run: gradle assembleDebug
+      - uses: actions/upload-artifact@v6
+        with:
+          name: camera-apk
+          path: app/build/outputs/apk/debug/*.apk
